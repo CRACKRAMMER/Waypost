@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-worker/
+worker/generated-assets.ts
+.wrangler/
+.dev.vars
+wrangler.jsonc
+wrangler.toml
+cloudflare.config.ts
+*.local
+.DS_Store

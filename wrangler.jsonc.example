@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "waypost",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-05",
+  "observability": {
+    "enabled": true,
+    "traces": {
+      "enabled": true
+    }
+  },
+  "routes": [
+    {
+      "pattern": "example.com",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "CITADEL_ORIGIN": "https://admin.example.com",
+    "SITE_URL": "https://example.com",
+    "SITE_NAME": "Waypost",
+    "CONTACT_GITHUB_URL": "https://github.com/your-handle",
+    "CONTACT_EMAIL": "hello@example.com",
+    "HERO_HEADLINE_ZH": "构建、记录、探索。",
+    "HERO_HEADLINE_EN": "Build, Write, Explore.",
+    "HERO_SUBTITLE_ZH": "由 Citadel 统一连接的自托管个人数字空间。",
+    "HERO_SUBTITLE_EN": "A self-hosted digital space connected through Citadel.",
+    "HERO_TAGS_ZH": "系统与工具,Web 体验,自托管生态",
+    "HERO_TAGS_EN": "Systems & Tools,Web Craft,Self-Hosted",
+    "FOOTER_TAGLINE_ZH": "以星环相连的个人数字坐标。",
+    "FOOTER_TAGLINE_EN": "A personal waypoint across connected digital spaces."
+  }
+}
