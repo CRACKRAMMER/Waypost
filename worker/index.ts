@@ -15,6 +15,7 @@ import {
   APP_CSS_PATH,
   APP_JS,
   APP_JS_PATH,
+  BOOT_SCRIPT_CSP_HASH,
   FAVICON_SVG,
   ICON_SVG
 } from "./generated-assets";
@@ -369,6 +370,19 @@ function detectRequestLang(request: Request): ResolvedLang {
   return "zh";
 }
 
+const WAYPOST_CSP = [
+  "default-src 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+  "frame-ancestors 'none'",
+  "form-action 'self'",
+  `script-src 'self' ${BOOT_SCRIPT_CSP_HASH}`,
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' https: data:",
+  "font-src 'self' data:",
+  "connect-src 'self'"
+].join("; ");
+
 function securityHeaders(contentType: string, cacheControl: string): Headers {
   return new Headers({
     "Content-Type": contentType,
@@ -376,7 +390,9 @@ function securityHeaders(contentType: string, cacheControl: string): Headers {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "X-Frame-Options": "DENY",
-    "Permissions-Policy": "camera=(), microphone=(), geolocation=()"
+    "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
+    "Strict-Transport-Security": "max-age=31536000",
+    "Content-Security-Policy": WAYPOST_CSP
   });
 }
 

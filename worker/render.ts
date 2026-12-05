@@ -1,3 +1,4 @@
+import { BOOT_INLINE_SCRIPT } from "./generated-assets";
 import {
   BUILT_IN_BACKGROUNDS,
   computeBentoSpans,
@@ -191,26 +192,7 @@ export function renderPortalHTML(
   <meta property="og:description" content="${escapeHtml(copy.heroSubtitle)}" />
   <link rel="stylesheet" href="${escapeHtml(assets.cssPath)}" />
   <script id="waypost-portal" type="application/json">${safePortalJSON}</script>
-  <script>
-    (() => {
-      try {
-        const s = localStorage.getItem("color-scheme");
-        const m = document.querySelector('meta[name="color-scheme"]');
-        const sc = s === "light" || s === "dark" ? s : "light dark";
-        if (m) m.setAttribute("content", sc);
-        const dk = sc === "dark" || (sc === "light dark" && matchMedia && matchMedia("(prefers-color-scheme: dark)").matches);
-        const tc = document.querySelector('meta[name="theme-color"]');
-        if (tc) tc.setAttribute("content", dk ? "#0b0f17" : "#f4f6f9");
-        const l = localStorage.getItem("citadel-lang");
-        const rl = l === "zh" || l === "en" ? l : ((navigator.languages && navigator.languages.length ? navigator.languages : [navigator.language || "zh-CN"]).some((x) => String(x).toLowerCase().startsWith("zh")) ? "zh" : "en");
-        document.documentElement.lang = rl === "en" ? "en" : "zh-CN";
-        const b = localStorage.getItem("citadel-bg");
-        if (b === "minimal" || b === "orbital" || b === "aurora" || b === "dotgrid" || b === "mesh" || b === "custom") {
-          document.documentElement.dataset.citadelBg = b;
-        }
-      } catch {}
-    })();
-  </script>
+  <script>${BOOT_INLINE_SCRIPT}</script>
 </head>
 <body>
   <div class="waypost-shell${defaultBg !== "minimal" ? " has-backdrop" : ""}">

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 import worker from "../dist-worker/index.js";
 
@@ -39,7 +40,15 @@ test("SSR renders fallback empty state without personal data when unconfigured",
   assert.equal(res.status, 200);
   assert.equal(res.headers.get("X-Frame-Options"), "DENY");
   assert.equal(res.headers.get("X-Content-Type-Options"), "nosniff");
+  assert.match(res.headers.get("Strict-Transport-Security") || "", /max-age=31536000/);
+  const csp = res.headers.get("Content-Security-Policy") || "";
+  assert.match(csp, /frame-ancestors 'none'/);
+  assert.doesNotMatch(csp.split("style-src")[0], /'unsafe-inline'/);
   const html = await res.text();
+  const inlineScriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
+  assert.ok(inlineScriptMatch, "expected boot inline script in SSR HTML");
+  const expectedHash = `'sha256-${createHash("sha256").update(inlineScriptMatch[1]).digest("base64")}'`;
+  assert.ok(csp.includes(expectedHash), `CSP must include exact boot script hash ${expectedHash}, got ${csp}`);
   assert.match(html, /<title>Waypost · 个人数字空间<\/title>/);
   assert.match(html, /bento-empty-card/);
   assert.doesNotMatch(html, /bento-connect-card/);
