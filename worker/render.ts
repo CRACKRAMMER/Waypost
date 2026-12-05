@@ -4,6 +4,7 @@ import {
   computeBentoSpans,
   resolveAppDisplay,
   resolveSiteCopy,
+  sanitizeSafeUrl,
   translate,
   type AppAccent,
   type BackgroundPreset,
@@ -58,13 +59,16 @@ function renderCardMotif(accent: AppAccent): string {
 
 function renderAppCard(app: PublicApp, index: number, span: number, lang: ResolvedLang): string {
   const display = resolveAppDisplay(app, index, lang);
-  const host = extractHost(app.public_url);
-  const hasImg = Boolean(app.icon_url);
+  const safePublicUrl = sanitizeSafeUrl(app.public_url);
+  if (!safePublicUrl.startsWith("http")) return "";
+  const host = extractHost(safePublicUrl);
+  const safeIconUrl = sanitizeSafeUrl(app.icon_url);
+  const hasImg = Boolean(safeIconUrl);
   const iconInner = hasImg
-    ? `<img src="${escapeHtml(app.icon_url || "")}" alt="" width="24" height="24" loading="lazy" decoding="async" />${renderFallbackIcon()}`
+    ? `<img src="${escapeHtml(safeIconUrl)}" alt="" width="24" height="24" loading="lazy" decoding="async" />${renderFallbackIcon()}`
     : renderFallbackIcon();
 
-  return `<a href="${escapeHtml(app.public_url)}" target="_blank" rel="noopener noreferrer" class="bento-card-link" data-span="${span}" data-accent="${display.accent}" data-app-index="${index}">
+  return `<a href="${escapeHtml(safePublicUrl)}" target="_blank" rel="noopener noreferrer" class="bento-card-link" data-span="${span}" data-accent="${display.accent}" data-app-index="${index}">
     <article class="bento-card">
       <div class="bento-card-main">
         <header class="bento-card-header">
@@ -88,11 +92,12 @@ function renderAppCard(app: PublicApp, index: number, span: number, lang: Resolv
 
 function renderFooterContactPills(portal: PortalPayload, lang: ResolvedLang): string {
   const pills: string[] = [];
-  if (portal.site.githubUrl) {
+  const safeGithubUrl = sanitizeSafeUrl(portal.site.githubUrl);
+  if (safeGithubUrl.startsWith("http")) {
     const sub = portal.site.githubLabel
       ? `<span class="footer-pill-sub font-mono">${escapeHtml(portal.site.githubLabel)}</span>`
       : "";
-    pills.push(`<a href="${escapeHtml(portal.site.githubUrl)}" target="_blank" rel="noopener noreferrer" class="footer-contact-pill">
+    pills.push(`<a href="${escapeHtml(safeGithubUrl)}" target="_blank" rel="noopener noreferrer" class="footer-contact-pill">
       <svg class="footer-pill-icon" aria-hidden="true" viewBox="0 0 24 24" fill="currentColor"><path fill-rule="evenodd" clip-rule="evenodd" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844c.85.004 1.705.115 2.504.337 1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.019 10.019 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></svg>
       <span class="footer-pill-label" data-i18n="footer.github">${escapeHtml(translate(lang, "footer.github"))}</span>
       ${sub}
@@ -118,8 +123,10 @@ export function renderPortalHTML(
   lang: ResolvedLang = "zh"
 ): string {
   const brand = portal.branding.name || "Waypost";
-  const defaultBg: BackgroundPreset = portal.branding.default_background || "orbital";
-  const customImageUrl = portal.branding.background_image_url || "";
+  const customImageUrl = sanitizeSafeUrl(portal.branding.background_image_url);
+  const rawDefaultBg: BackgroundPreset = portal.branding.default_background || "orbital";
+  const defaultBg: BackgroundPreset =
+    rawDefaultBg === "custom" && !customImageUrl ? "orbital" : rawDefaultBg;
   const availableBgs: BackgroundPreset[] = customImageUrl
     ? [...BUILT_IN_BACKGROUNDS, "custom"]
     : [...BUILT_IN_BACKGROUNDS];
@@ -138,16 +145,12 @@ export function renderPortalHTML(
 
   const bgMenuButtons = availableBgs
     .map((bg) => {
-      const styleAttr =
-        bg === "custom" && customImageUrl
-          ? ` style="background-image:url('${escapeHtml(customImageUrl)}')"`
-          : "";
       const defaultHint =
         bg === defaultBg
           ? `<span class="menu-hint" data-i18n="pref.bg.defaultBadge">${escapeHtml(t("pref.bg.defaultBadge"))}</span>`
           : "";
       return `<button type="button" role="menuitemradio" aria-checked="${bg === defaultBg}" data-bg-opt="${bg}">
-        <span class="bg-swatch-preview" data-bg="${bg}" aria-hidden="true"${styleAttr}></span>
+        <span class="bg-swatch-preview" data-bg="${bg}" aria-hidden="true"></span>
         <span data-i18n="${bgLabelKeys[bg]}">${escapeHtml(t(bgLabelKeys[bg]))}</span>
         ${defaultHint}
       </button>`;
@@ -215,7 +218,7 @@ export function renderPortalHTML(
           </g>
         </g>
       </svg>
-      ${customImageUrl ? `<div class="waypost-backdrop-image" style="background-image:url('${escapeHtml(customImageUrl)}')"></div><div class="waypost-backdrop-scrim"></div>` : ""}
+      ${customImageUrl ? `<div class="waypost-backdrop-image"></div><div class="waypost-backdrop-scrim"></div>` : ""}
     </div>
 
     <header class="waypost-header">

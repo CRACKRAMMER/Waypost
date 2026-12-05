@@ -43,7 +43,8 @@ test("SSR renders fallback empty state without personal data when unconfigured",
   assert.match(res.headers.get("Strict-Transport-Security") || "", /max-age=31536000/);
   const csp = res.headers.get("Content-Security-Policy") || "";
   assert.match(csp, /frame-ancestors 'none'/);
-  assert.doesNotMatch(csp.split("style-src")[0], /'unsafe-inline'/);
+  assert.doesNotMatch(csp, /'unsafe-inline'/, "CSP must not allow unsafe-inline in script-src or style-src");
+  assert.equal(res.headers.get("Cross-Origin-Opener-Policy"), "same-origin");
   const html = await res.text();
   const inlineScriptMatch = html.match(/<script>([\s\S]*?)<\/script>/);
   assert.ok(inlineScriptMatch, "expected boot inline script in SSR HTML");
@@ -171,6 +172,7 @@ test("Worker enforces method and static asset routes", async () => {
     ctx
   );
   assert.equal(postRes.status, 405);
+  assert.equal(postRes.headers.get("Allow"), "GET, HEAD");
 
   const robotsRes = await worker.fetch(new Request("https://example.com/robots.txt"), {}, ctx);
   assert.equal(robotsRes.status, 200);
@@ -182,4 +184,111 @@ test("Worker enforces method and static asset routes", async () => {
 
   const notFound = await worker.fetch(new Request("https://example.com/unknown"), {}, ctx);
   assert.equal(notFound.status, 404);
+});
+
+test("Security hardening rejects CSS injection, userinfo URLs, mailto header injection, and resolves relative branding assets", async () => {
+  globalThis.caches = { default: createMockCache() };
+  const origFetch = globalThis.fetch;
+
+  // 1. Malicious CSS injection payload in background_image_url & unsafe URLs
+  globalThis.fetch = async (input, init) => {
+    assert.equal(init?.redirect, "manual", "Worker must use redirect: manual for Cloudflare Workers compatibility");
+    const url = String(input);
+    if (url.endsWith("/api/v1/public/branding")) {
+      return new Response(
+        JSON.stringify({
+          name: "SecureTest",
+          default_background: "custom",
+          background_image_url: "https://cdn.example.com/bg.jpg');background:red;("
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (url.endsWith("/api/v1/public/apps")) {
+      return new Response(
+        JSON.stringify({
+          apps: [
+            {
+              app_id: "evil-js",
+              name: "EvilJS",
+              public_url: "javascript:alert(1)"
+            },
+            {
+              app_id: "evil-userinfo",
+              name: "EvilUserinfo",
+              public_url: "https://user:pass@evil.example/app"
+            },
+            {
+              app_id: "good-app",
+              name: "GoodApp",
+              public_url: "https://good.example.com/app",
+              icon_url: "/icons/good.svg"
+            }
+          ]
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    return new Response("not found", { status: 404 });
+  };
+
+  try {
+    const env = {
+      CITADEL_ORIGIN: "https://auth.example.com/ignored-path?x=1",
+      CONTACT_GITHUB_URL: "https://user:pass@github.com/evil",
+      CONTACT_EMAIL: "user@example.com?subject=injected"
+    };
+    const ctx = mockCtx();
+    const res = await worker.fetch(new Request("https://example.com/"), env, ctx);
+    await ctx.flush();
+    assert.equal(res.status, 200);
+    const html = await res.text();
+    assert.doesNotMatch(html, /style=/, "SSR HTML must not emit inline style attributes");
+    assert.doesNotMatch(html, /background:red/);
+    assert.doesNotMatch(html, /javascript:/i);
+    assert.doesNotMatch(html, /evil-userinfo/);
+    assert.doesNotMatch(html, /mailto:/i);
+    assert.doesNotMatch(html, /github\.com/i);
+    assert.match(html, /data-citadel-bg="orbital"/, "Rejected custom bg must fall back to orbital");
+    assert.match(html, /https:\/\/auth\.example\.com\/icons\/good\.svg/);
+
+    // 2. Valid relative background_image_url resolves against CITADEL_ORIGIN without inline style=
+    globalThis.caches = { default: createMockCache() };
+    globalThis.fetch = async (input) => {
+      const url = String(input);
+      if (url.endsWith("/api/v1/public/branding")) {
+        return new Response(
+          JSON.stringify({
+            name: "RelBg",
+            default_background: "custom",
+            background_image_url: "/assets/wallpaper.webp"
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        );
+      }
+      if (url.endsWith("/api/v1/public/apps")) {
+        return new Response(JSON.stringify({ apps: [] }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" }
+        });
+      }
+      return new Response("not found", { status: 404 });
+    };
+
+    const ctx2 = mockCtx();
+    const apiRes = await worker.fetch(new Request("https://example.com/api/portal"), env, ctx2);
+    await ctx2.flush();
+    const apiJson = await apiRes.json();
+    assert.equal(apiJson.branding.default_background, "custom");
+    assert.equal(apiJson.branding.background_image_url, "https://auth.example.com/assets/wallpaper.webp");
+
+    const ctx3 = mockCtx();
+    const htmlRes = await worker.fetch(new Request("https://example.com/"), env, ctx3);
+    await ctx3.flush();
+    const html2 = await htmlRes.text();
+    assert.doesNotMatch(html2, /style=/, "Custom background must be applied via CSSOM, not inline style attr");
+    assert.match(html2, /waypost-backdrop-image/);
+  } finally {
+    globalThis.fetch = origFetch;
+  }
 });

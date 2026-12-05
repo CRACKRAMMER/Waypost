@@ -2,6 +2,44 @@ export type BackgroundPreset = "minimal" | "orbital" | "aurora" | "dotgrid" | "m
 export type ResolvedLang = "zh" | "en";
 export type AppAccent = "blue" | "violet" | "teal" | "slate";
 
+const UNSAFE_URL_CHARS_RE = /[\u0000-\u001f\u007f\s'"()\\;<>]/;
+
+export function sanitizeSafeUrl(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 512 || UNSAFE_URL_CHARS_RE.test(trimmed)) return "";
+  if (trimmed.startsWith("/")) {
+    if (trimmed.startsWith("//") || trimmed.startsWith("/\\")) return "";
+    try {
+      const parsed = new URL(trimmed, "https://invalid.local");
+      if (parsed.origin !== "https://invalid.local") return "";
+      const normalized = `${parsed.pathname}${parsed.search}${parsed.hash}`;
+      if (!normalized.startsWith("/") || normalized.startsWith("//") || UNSAFE_URL_CHARS_RE.test(normalized)) {
+        return "";
+      }
+      return normalized;
+    } catch {
+      return "";
+    }
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return "";
+    if (parsed.username || parsed.password) return "";
+    const out = parsed.toString();
+    if (out.length > 512 || UNSAFE_URL_CHARS_RE.test(out)) return "";
+    return out;
+  } catch {
+    return "";
+  }
+}
+
+export function toSafeCssUrl(raw: unknown): string {
+  const safe = sanitizeSafeUrl(raw);
+  if (!safe) return "";
+  return `url("${safe}")`;
+}
+
 export interface LocalizedText {
   zh?: string;
   en?: string;

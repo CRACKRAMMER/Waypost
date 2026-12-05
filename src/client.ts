@@ -2,6 +2,8 @@ import {
   FALLBACK_BRANDING,
   resolveAppDisplay,
   resolveSiteCopy,
+  sanitizeSafeUrl,
+  toSafeCssUrl,
   translate,
   type BackgroundPreset,
   type PortalPayload,
@@ -103,11 +105,20 @@ function supportsAnchorArea(): boolean {
 function init(): void {
   const portal = readPortal();
   const brandName = portal?.branding?.name || FALLBACK_BRANDING.name;
-  const customImageUrl = portal?.branding?.background_image_url || "";
+  const customImageUrl = sanitizeSafeUrl(portal?.branding?.background_image_url);
+  const customCssUrl = toSafeCssUrl(customImageUrl);
   const siteDefaultBg: BackgroundPreset =
     portal?.branding?.default_background === "custom" && !customImageUrl
       ? "orbital"
       : portal?.branding?.default_background || "orbital";
+
+  if (customCssUrl) {
+    document
+      .querySelectorAll<HTMLElement>('.waypost-backdrop-image, .bg-swatch-preview[data-bg="custom"]')
+      .forEach((el) => {
+        el.style.backgroundImage = customCssUrl;
+      });
+  }
 
   let themeChoice: ThemeChoice = readStoredTheme();
   let langChoice: LangChoice = readStoredLang();
@@ -143,7 +154,7 @@ function init(): void {
           : "pref.theme.system";
     const labelText = translate(lang, labelKey);
     if (triggerLabel) triggerLabel.textContent = labelText;
-    if (triggerIcon) triggerIcon.innerHTML = THEME_ICONS[themeChoice];
+    if (triggerIcon) triggerIcon.innerHTML = THEME_ICONS[themeChoice] ?? THEME_ICONS.system;
     if (triggerBtn) {
       triggerBtn.setAttribute("aria-label", `${translate(lang, "pref.appearance")}: ${labelText}`);
     }

@@ -1,5 +1,6 @@
 import {
   FALLBACK_BRANDING,
+  sanitizeSafeUrl,
   type AppAccent,
   type AppPublicMeta,
   type BackgroundPreset,
@@ -55,29 +56,31 @@ const ALLOWED_BG = new Set<BackgroundPreset>([
 
 const ALLOWED_ACCENT = new Set<AppAccent>(["blue", "violet", "teal", "slate"]);
 
-function sanitizeSafeUrl(raw: unknown): string {
-  if (typeof raw !== "string") return "";
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed.length > 512) return "";
-  if (trimmed.startsWith("/")) {
-    return trimmed.startsWith("//") || trimmed.startsWith("/\\") ? "" : trimmed;
-  }
+const MAX_UPSTREAM_JSON_BYTES = 256 * 1024;
+
+function sanitizeCitadelOrigin(raw: unknown): string {
+  const safe = sanitizeSafeUrl(raw);
+  if (!safe.startsWith("http")) return "";
   try {
-    const parsed = new URL(trimmed);
-    if (parsed.protocol === "https:" || parsed.protocol === "http:") {
-      return parsed.toString();
+    const parsed = new URL(safe);
+    if (parsed.protocol === "https:") return parsed.origin;
+    if (
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return parsed.origin;
     }
+    return "";
   } catch {
     return "";
   }
-  return "";
 }
 
 function sanitizeEmail(raw: unknown): string {
   if (typeof raw !== "string") return "";
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > 120) return "";
-  return /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(trimmed) ? trimmed : "";
+  return /^[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/.test(trimmed) ? trimmed : "";
 }
 
 function parseTagList(raw: string | undefined): string[] | undefined {
@@ -152,9 +155,13 @@ function resolveFallbackBranding(env: Env): PublicBranding {
   return { ...FALLBACK_BRANDING, name: siteName };
 }
 
-function sanitizeBranding(raw: Partial<PublicBranding> | null, fallback: PublicBranding): PublicBranding {
+function sanitizeBranding(
+  raw: Partial<PublicBranding> | null,
+  fallback: PublicBranding,
+  citadelOrigin: string
+): PublicBranding {
   if (!raw || typeof raw !== "object") return fallback;
-  const bgImage = sanitizeSafeUrl(raw.background_image_url);
+  const bgImage = resolveOriginAssetUrl(raw.background_image_url, citadelOrigin);
   const rawBg =
     typeof raw.default_background === "string"
       ? (raw.default_background.trim().toLowerCase() as BackgroundPreset)
@@ -172,9 +179,9 @@ function sanitizeBranding(raw: Partial<PublicBranding> | null, fallback: PublicB
         ? raw.name.trim().slice(0, 40)
         : fallback.name,
     mark: typeof raw.mark === "string" ? raw.mark.trim().slice(0, 12) : "",
-    logo_url: sanitizeSafeUrl(raw.logo_url),
-    icon_url: sanitizeSafeUrl(raw.icon_url) || fallback.icon_url,
-    favicon_url: sanitizeSafeUrl(raw.favicon_url) || fallback.favicon_url,
+    logo_url: resolveOriginAssetUrl(raw.logo_url, citadelOrigin),
+    icon_url: resolveOriginAssetUrl(raw.icon_url, citadelOrigin) || fallback.icon_url,
+    favicon_url: resolveOriginAssetUrl(raw.favicon_url, citadelOrigin) || fallback.favicon_url,
     subtitle:
       typeof raw.subtitle === "string" && raw.subtitle.trim()
         ? raw.subtitle.trim().slice(0, 80)
@@ -245,6 +252,45 @@ function sanitizeApps(raw: unknown, citadelOrigin: string): PublicApp[] {
   return out;
 }
 
+async function readBoundedJson<T>(res: Response, maxBytes: number): Promise<T | null> {
+  const cl = Number.parseInt(res.headers.get("Content-Length") || "", 10);
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    await res.body?.cancel();
+    return null;
+  }
+  if (!res.body) {
+    const text = await res.text();
+    if (text.length > maxBytes) return null;
+    return JSON.parse(text) as T;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        return null;
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const merged = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    merged.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  const text = new TextDecoder().decode(merged);
+  return JSON.parse(text) as T;
+}
+
 async function fetchPortalFromCitadel(
   citadelOrigin: string,
   fallbackBranding: PublicBranding
@@ -268,10 +314,12 @@ async function fetchPortalFromCitadel(
     const [brandRes, appsRes] = await Promise.all([
       fetch(`${base}/api/v1/public/branding`, {
         headers,
+        redirect: "manual",
         signal: AbortSignal.timeout(4500)
       }),
       fetch(`${base}/api/v1/public/apps`, {
         headers,
+        redirect: "manual",
         signal: AbortSignal.timeout(4500)
       })
     ]);
@@ -281,17 +329,27 @@ async function fetchPortalFromCitadel(
     let liveHits = 0;
 
     if (brandRes.ok) {
-      const brandJson = (await brandRes.json()) as Partial<PublicBranding>;
-      branding = sanitizeBranding(brandJson, fallbackBranding);
-      liveHits += 1;
+      const brandJson = await readBoundedJson<Partial<PublicBranding>>(
+        brandRes,
+        MAX_UPSTREAM_JSON_BYTES
+      );
+      if (brandJson) {
+        branding = sanitizeBranding(brandJson, fallbackBranding, base);
+        liveHits += 1;
+      }
     } else {
       await brandRes.body?.cancel();
     }
 
     if (appsRes.ok) {
-      const appsJson = (await appsRes.json()) as { apps?: unknown };
-      apps = sanitizeApps(appsJson?.apps, base);
-      liveHits += 1;
+      const appsJson = await readBoundedJson<{ apps?: unknown }>(
+        appsRes,
+        MAX_UPSTREAM_JSON_BYTES
+      );
+      if (appsJson) {
+        apps = sanitizeApps(appsJson.apps, base);
+        liveHits += 1;
+      }
     } else {
       await appsRes.body?.cancel();
     }
@@ -318,11 +376,11 @@ async function getCachedPortal(
   ctx: ExecutionContext,
   requestUrl: URL
 ): Promise<PortalPayload> {
-  const citadelOrigin = sanitizeSafeUrl(env.CITADEL_ORIGIN);
+  const citadelOrigin = sanitizeCitadelOrigin(env.CITADEL_ORIGIN);
   const fallbackBranding = resolveFallbackBranding(env);
   const site = buildSiteConfig(env, requestUrl);
 
-  if (!citadelOrigin.startsWith("http")) {
+  if (!citadelOrigin) {
     return {
       branding: fallbackBranding,
       apps: [],
@@ -333,7 +391,7 @@ async function getCachedPortal(
   }
 
   const cacheKey = new Request(
-    `https://waypost-edge-cache.internal/portal/v2?origin=${encodeURIComponent(citadelOrigin)}`
+    `https://waypost-edge-cache.internal/portal/v4?origin=${encodeURIComponent(citadelOrigin)}`
   );
   const cache = caches.default;
 
@@ -377,7 +435,7 @@ const WAYPOST_CSP = [
   "frame-ancestors 'none'",
   "form-action 'self'",
   `script-src 'self' ${BOOT_SCRIPT_CSP_HASH}`,
-  "style-src 'self' 'unsafe-inline'",
+  "style-src 'self'",
   "img-src 'self' https: data:",
   "font-src 'self' data:",
   "connect-src 'self'"
@@ -390,6 +448,7 @@ function securityHeaders(contentType: string, cacheControl: string): Headers {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "strict-origin-when-cross-origin",
     "X-Frame-Options": "DENY",
+    "Cross-Origin-Opener-Policy": "same-origin",
     "Permissions-Policy": "camera=(), microphone=(), geolocation=()",
     "Strict-Transport-Security": "max-age=31536000",
     "Content-Security-Policy": WAYPOST_CSP
@@ -402,9 +461,11 @@ export default {
     const { pathname } = url;
 
     if (request.method !== "GET" && request.method !== "HEAD") {
+      const headers = securityHeaders("application/json; charset=utf-8", "no-store");
+      headers.set("Allow", "GET, HEAD");
       return new Response(JSON.stringify({ error: "method_not_allowed" }), {
         status: 405,
-        headers: securityHeaders("application/json; charset=utf-8", "no-store")
+        headers
       });
     }
 
